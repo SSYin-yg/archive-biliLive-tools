@@ -37,8 +37,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # GitHub Actions 不允许在 if 条件中直接引用 secrets，
+      # 因此先由普通步骤检查凭据是否配置，再通过 job output 控制后续步骤
+      - name: Check Docker Hub credentials
+        id: hub
+        env:
+          HUB_USER: ${{ secrets.DOCKER_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [ -n "$HUB_USER" ] && [ -n "$HUB_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Login to Docker Hub
-        if: ${{ secrets.DOCKER_USERNAME != '' && secrets.DOCKER_PASSWORD != '' }}
+        if: steps.hub.outputs.enabled == 'true'
         uses: docker/login-action@v3
         with:
           registry: docker.io
@@ -84,7 +98,7 @@ jobs:
         run: docker push ghcr.io/ssyin-yg/bililive-tools:latest
 
       - name: Push image to Docker Hub
-        if: ${{ secrets.DOCKER_USERNAME != '' && secrets.DOCKER_PASSWORD != '' }}
+        if: steps.hub.outputs.enabled == 'true'
         env:
           HUB_USER: ${{ secrets.DOCKER_USERNAME }}
         run: |
