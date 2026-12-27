@@ -1,0 +1,4 @@
+deploy-x86/*.sh text eol=lf
+deploy-x86/*.yml text eol=lf
+deploy-x86/Dockerfile.local text eol=lf
+.github/workflows/docker-selfbuild.yml text eol=lf

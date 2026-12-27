@@ -1,0 +1,27 @@
+services:
+  fullstack:
+    image: bililive-tools:local
+    container_name: bililive-tools
+    ports:
+      # 宿主机端口:容器端口，冲突时只改左侧
+      - "3000:3000"
+    volumes:
+      # 配置与日志
+      - ./data:/app/data
+      # 录制文件默认存储目录
+      - ./video:/app/video
+      # 弹幕压制字体（可留空目录）
+      - ./fonts:/usr/share/fonts
+    environment:
+      # 登录密钥：建议用 openssl rand -hex 24 生成
+      BILILIVE_TOOLS_PASSKEY: "REPLACE_WITH_RANDOM_PASSKEY"
+      # 账户加密密钥：生成后请勿修改，否则已保存的账号凭据无法解密
+      BILILIVE_TOOLS_BILIKEY: "REPLACE_WITH_RANDOM_BILIKEY"
+      # 文件管理器允许删除的目录
+      BILILIVE_TOOLS_DELETE_DIRS: "/app/video"
+      TZ: "Asia/Shanghai"
+      # 与宿主机 ./data ./video 的属主 UID/GID 对齐；不确定可删除这两行（默认 root）
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "022"
+    restart: unless-stopped

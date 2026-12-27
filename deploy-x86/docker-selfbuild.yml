@@ -1,0 +1,82 @@
+name: Build self-hosted Docker image (amd64)
+
+# 使用补丁版 Dockerfile.local 构建 linux/amd64 全栈镜像：
+#   1) 推送到 GHCR: ghcr.io/ssyin-yg/bililive-tools:latest
+#   2) 导出 bililive-tools-amd64.tar.gz + .sha256 作为 Actions Artifact（供手动下载上传）
+#   3) 推送 selfbuild-* tag 时，额外附加到对应 Release
+on:
+  push:
+    branches: [master, main]
+    tags: ["selfbuild-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: docker-selfbuild-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build fullstack image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./deploy-x86/Dockerfile.local
+          target: fullstack
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            VITE_DEFAULT_SERVER=/api
+            VITE_FULLSTACK=true
+          tags: |
+            bililive-tools:local
+            ghcr.io/ssyin-yg/bililive-tools:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Export offline image tarball
+        run: |
+          docker save bililive-tools:local | gzip -c > bililive-tools-amd64.tar.gz
+          sha256sum bililive-tools-amd64.tar.gz > bililive-tools-amd64.tar.gz.sha256
+          ls -lh bililive-tools-amd64.tar.gz bililive-tools-amd64.tar.gz.sha256
+          cat bililive-tools-amd64.tar.gz.sha256
+
+      - name: Upload offline image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bililive-tools-amd64
+          path: |
+            bililive-tools-amd64.tar.gz
+            bililive-tools-amd64.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Push image to GHCR
+        run: docker push ghcr.io/ssyin-yg/bililive-tools:latest
+
+      - name: Attach tarball to Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/selfbuild-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --generate-notes --title "Self-built Docker image ${GITHUB_REF_NAME}" || true
+          gh release upload "${GITHUB_REF_NAME}" bililive-tools-amd64.tar.gz bililive-tools-amd64.tar.gz.sha256 --clobber

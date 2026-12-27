@@ -1,0 +1,216 @@
+# ============================================
+# 本地构建补丁版：仅替换原 docker/Dockerfile 中已下架的
+# renmu123/biliLive-tools release 0.2.1 资产与其他失效下载源。
+# 构建上下文仍为仓库根目录：docker build -f deploy-x86/Dockerfile.local .
+# ============================================
+
+# ============================================
+# 模型下载阶段（仅后端和全栈镜像使用）
+# ============================================
+FROM node:24.18 AS models
+WORKDIR /models
+RUN curl --fail --location --retry 3 --connect-timeout 30 --max-time 600 \
+    --output yamnet.onnx https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c/yamnet.onnx && \
+    echo "844ee869ca5426d12c6aa1876280c40099487bda74827da1ccbeeaffbe7143dd  yamnet.onnx" | sha256sum --check -
+
+# ============================================
+# 基础构建环境
+# ============================================
+FROM node:24.18 AS base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable && corepack prepare pnpm@11.5.0 --activate
+
+WORKDIR /app
+COPY . .
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store,sharing=locked pnpm install --store-dir=/pnpm/store --frozen-lockfile --ignore-scripts
+RUN pnpm run build:base
+
+# ============================================
+# 前端构建阶段
+# ============================================
+FROM base AS frontend-build
+ARG VITE_DEFAULT_SERVER=http://127.0.0.1:18010
+ARG VITE_FULLSTACK=false
+ENV VITE_DEFAULT_SERVER=${VITE_DEFAULT_SERVER}
+ENV VITE_FULLSTACK=${VITE_FULLSTACK}
+RUN pnpm run --filter biliLive-tools build:webui
+
+# ============================================
+# 后端构建阶段
+# ============================================
+FROM base AS backend-build
+RUN pnpm run --filter bililive-cli build && cd packages/CLI && node ./scripts/removeDev.js
+
+# 二进制依赖（替代已下架的 renmu123 release 0.2.1 资产）
+#   ffmpeg/ffprobe  -> Debian apt
+#   mesio           -> hua0512/rust-srec mesio-v0.9.0
+#   audiowaveform   -> bbc/audiowaveform 1.10.2
+#   DanmakuFactory  -> hihkm/DanmakuFactory dev CLI
+#   BililiveRecorder.Cli -> BililiveRecorder/BililiveRecorder v2.20.0
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ffmpeg unzip ca-certificates && \
+    mkdir -p /app/packages/app/resources/bin && \
+    cp /usr/bin/ffmpeg /usr/bin/ffprobe /app/packages/app/resources/bin/ && \
+    curl -fsSL --retry 3 -o /app/packages/app/resources/bin/mesio \
+      https://github.com/hua0512/rust-srec/releases/download/mesio-v0.9.0/mesio-x86_64-unknown-linux-musl && \
+    curl -fsSL --retry 3 -o /app/packages/app/resources/bin/audiowaveform.deb \
+      https://github.com/bbc/audiowaveform/releases/download/1.10.2/audiowaveform_1.10.2-1-12_amd64.deb && \
+    curl -fsSL --retry 3 -o /tmp/df.tar.gz \
+      https://github.com/hihkm/DanmakuFactory/releases/download/dev/DanmakuFactory-dev-linux-x86_64-CLI.tar.gz && \
+    tar -xzf /tmp/df.tar.gz -C /tmp && \
+    cp /tmp/DanmakuFactory /app/packages/app/resources/bin/DanmakuFactory && \
+    curl -fsSL --retry 3 -o /tmp/blrec.zip \
+      https://github.com/BililiveRecorder/BililiveRecorder/releases/download/v2.20.0/BililiveRecorder-CLI-linux-x64.zip && \
+    mkdir -p /app/packages/app/resources/bin/blrec && \
+    unzip -q /tmp/blrec.zip -d /app/packages/app/resources/bin/blrec && \
+    printf '#!/bin/sh\nexec /app/bin/blrec/BililiveRecorder.Cli "$@"\n' \
+      > /app/packages/app/resources/bin/BililiveRecorder.Cli && \
+    chmod +x /app/packages/app/resources/bin/* && \
+    rm -rf /tmp/df.tar.gz /tmp/DanmakuFactory /tmp/blrec.zip
+
+# 字体文件（替代已下架的 renmu123 release 0.2.1 字体）
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-color-emoji && \
+    mkdir -p /usr/local/share/fonts && \
+    cp "$(find /usr/share/fonts -name 'NotoSansCJK-Regular.ttc' | head -1)" /usr/local/share/fonts/NotoSansSC-Regular.ttf && \
+    cp "$(find /usr/share/fonts -name 'NotoColorEmoji.ttf' | head -1)" /usr/local/share/fonts/NotoEmoji-Regular.ttf
+
+# 下载 https://github.com/qjfoidnh/BaiduPCS-Go 二进制文件
+RUN mkdir -p /app/baidu-temp && \
+    ARCH=$(uname -m) && \
+    if [ "$ARCH" = "x86_64" ]; then \
+        curl -L -o /app/baidu-temp/BaiduPCS-Go.zip https://github.com/qjfoidnh/BaiduPCS-Go/releases/download/v4.0.1/BaiduPCS-Go-v4.0.1-linux-amd64.zip; \
+    elif [ "$ARCH" = "aarch64" ]; then \
+        curl -L -o /app/baidu-temp/BaiduPCS-Go.zip https://github.com/qjfoidnh/BaiduPCS-Go/releases/download/v4.0.1/BaiduPCS-Go-v4.0.1-linux-arm64.zip; \
+    fi && \
+    unzip /app/baidu-temp/BaiduPCS-Go.zip -d /app/baidu-temp && \
+    mv /app/baidu-temp/BaiduPCS-Go-*/BaiduPCS-Go /app/packages/app/resources/bin/BaiduPCS-Go && \
+    chmod +x /app/packages/app/resources/bin/BaiduPCS-Go && \
+    rm -rf /app/baidu-temp
+
+# 下载 https://github.com/tickstep/aliyunpan 二进制文件
+RUN mkdir -p /app/aliyun-temp && \
+    ARCH=$(uname -m) && \
+    if [ "$ARCH" = "x86_64" ]; then \
+        curl -L -o /app/aliyun-temp/aliyunpan.zip https://github.com/tickstep/aliyunpan/releases/download/v0.3.7/aliyunpan-v0.3.7-linux-amd64.zip; \
+    elif [ "$ARCH" = "aarch64" ]; then \
+        curl -L -o /app/aliyun-temp/aliyunpan.zip https://github.com/tickstep/aliyunpan/releases/download/v0.3.7/aliyunpan-v0.3.7-linux-arm64.zip; \
+    fi && \
+    unzip /app/aliyun-temp/aliyunpan.zip -d /app/aliyun-temp && \
+    mv /app/aliyun-temp/aliyunpan-*/aliyunpan /app/packages/app/resources/bin/aliyunpan && \
+    chmod +x /app/packages/app/resources/bin/aliyunpan && \
+    rm -rf /app/aliyun-temp
+
+# ============================================
+# 目标1: 纯前端镜像
+# ============================================
+FROM caddy:latest AS frontend
+
+WORKDIR /app
+RUN mkdir public && mkdir data && mkdir bin
+
+COPY --from=frontend-build /app/packages/app/out/renderer /app/public
+COPY --from=base /app/docker/Caddyfile ./
+
+ENV NODE_ENV=production
+
+EXPOSE 3000
+
+CMD ["caddy", "run", "--config", "/app/Caddyfile"]
+
+# ============================================
+# 目标2: 纯后端镜像
+# ============================================
+FROM node:24.18 AS backend
+
+WORKDIR /app
+
+RUN mkdir data && mkdir bin && mkdir video
+
+COPY --from=backend-build /app/packages/CLI/lib /app
+COPY --from=backend-build /app/packages/CLI/package.json /app/package.json
+COPY --from=backend-build /app/packages/app/resources/bin /app/bin
+COPY --from=models /models/yamnet.onnx /app/models/yamnet.onnx
+COPY --from=base /app/packages/shared/src/musicDetector/yamnet/MODEL-LICENSE /app/models/LICENSE
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libfontconfig1-dev gosu ffmpeg && \
+    apt-get install -y /app/bin/audiowaveform.deb && \
+    rm -rf /var/lib/apt/lists/*
+RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
+COPY --from=backend-build /app/docker/config.json ./
+COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
+COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
+RUN fc-cache -f
+
+COPY --from=base /app/docker/entrypoint.sh /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
+
+ENV NODE_ENV=production
+ENV IS_DOCKER=true
+ENV BAIDUPCS_GO_CONFIG_DIR=/app/data
+ENV ALIYUNPAN_CONFIG_DIR=/app/data
+ENV TZ=Asia/Shanghai
+ENV PUID=0 PGID=0 UMASK=022
+
+EXPOSE 18010
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["node", "index.cjs", "server", "--config", "config.json"]
+
+# ============================================
+# 目标3: 全栈镜像 (默认)
+# ============================================
+FROM node:24.18 AS fullstack
+
+WORKDIR /app
+
+RUN mkdir -p /app/data /app/video /app/bin /app/backend /app/public
+
+COPY --from=backend-build /app/packages/CLI/lib /app/backend
+COPY --from=backend-build /app/packages/CLI/package.json /app/backend/package.json
+COPY --from=backend-build /app/packages/app/resources/bin /app/bin
+COPY --from=models /models/yamnet.onnx /app/models/yamnet.onnx
+COPY --from=base /app/packages/shared/src/musicDetector/yamnet/MODEL-LICENSE /app/models/LICENSE
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    libfontconfig1-dev \
+    debian-keyring \
+    debian-archive-keyring \
+    apt-transport-https \
+    curl \
+    gosu \
+    ffmpeg && \
+    apt-get install -y /app/bin/audiowaveform.deb && \
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg && \
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list && \
+    apt-get update && \
+    apt-get install -y caddy && \
+    rm -rf /var/lib/apt/lists/*
+RUN cd /app/backend && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
+COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
+COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
+RUN fc-cache -f
+
+COPY --from=frontend-build /app/packages/app/out/renderer /app/public
+
+COPY --from=base /app/docker/config.json /app/backend/config.json
+COPY --from=base /app/docker/fullstack-Caddyfile /etc/caddy/Caddyfile
+COPY --from=base /app/docker/start.sh /app/start.sh
+COPY --from=base /app/docker/entrypoint.sh /entrypoint.sh
+
+RUN sed -i 's/\r$//' /app/start.sh /entrypoint.sh && chmod +x /app/start.sh /entrypoint.sh
+
+ENV NODE_ENV=production
+ENV IS_DOCKER=true
+ENV BAIDUPCS_GO_CONFIG_DIR=/app/data
+ENV ALIYUNPAN_CONFIG_DIR=/app/data
+ENV TZ=Asia/Shanghai
+ENV PUID=0 PGID=0 UMASK=022
+
+EXPOSE 3000
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["/app/start.sh"]
