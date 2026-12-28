@@ -138,7 +138,13 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends libfontconfig1-dev gosu ffmpeg && \
     apt-get install -y /app/bin/audiowaveform.deb && \
     rm -rf /var/lib/apt/lists/*
-RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
+# 仅保留 linux/x64 的 onnxruntime 预编译库，并清理 npm/node-gyp 缓存，
+# 避免把跨平台二进制和构建缓存带进最终镜像（对 amd64 运行零影响）
+RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force && \
+    rm -rf /root/.npm /root/.cache/node-gyp /tmp/node-compile-cache && \
+    find /app/node_modules/onnxruntime-node/bin/napi-v3 -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + && \
+    find /app/node_modules/onnxruntime-node/bin/napi-v3/linux -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} + && \
+    rm -f /app/bin/audiowaveform.deb
 COPY --from=backend-build /app/docker/config.json ./
 COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
 COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
@@ -189,7 +195,13 @@ RUN apt-get update && \
     apt-get update && \
     apt-get install -y caddy && \
     rm -rf /var/lib/apt/lists/*
-RUN cd /app/backend && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force
+# 仅保留 linux/x64 的 onnxruntime 预编译库，并清理 npm/node-gyp 缓存，
+# 避免把跨平台二进制和构建缓存带进最终镜像（对 amd64 运行零影响）
+RUN cd /app/backend && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --force && \
+    rm -rf /root/.npm /root/.cache/node-gyp /tmp/node-compile-cache && \
+    find /app/backend/node_modules/onnxruntime-node/bin/napi-v3 -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + && \
+    find /app/backend/node_modules/onnxruntime-node/bin/napi-v3/linux -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} + && \
+    rm -f /app/bin/audiowaveform.deb
 COPY --from=backend-build /usr/local/share/fonts/NotoSansSC-Regular.ttf /usr/share/fonts/NotoSansSC-Regular.ttf
 COPY --from=backend-build /usr/local/share/fonts/NotoEmoji-Regular.ttf /usr/share/fonts/NotoEmoji-Regular.ttf
 RUN fc-cache -f
